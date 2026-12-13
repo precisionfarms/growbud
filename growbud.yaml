@@ -6,6 +6,8 @@ substitutions:
   reservoir_settling_delay: 60s
   chemistry_read_timeout: 2s
 
+web_server:
+
 external_components:
   - source: ${growbud_component_source}
     components: [growbud]
