@@ -151,7 +151,8 @@ class GrowBudChemistryTests(unittest.TestCase):
         )[1].split("  - id: ${id_prefix}_complete_pump_run\n", 1)[0]
         self.assertLess(post.index("delay: ${reservoir_settling_delay}"), post.index("read_chemistry"))
         self.assertEqual(post.count("script.execute: ${id_prefix}_read_chemistry"), 1)
-        self.assertEqual(post.count("script.execute: ${id_prefix}_read_reservoir"), 1)
+        self.assertEqual(post.count("id: ${id_prefix}_acquire_reservoir"), 1)
+        self.assertIn("operation: 5", post)
 
     def test_native_paths_and_no_fake_zero_fallback(self):
         source = (Path(__file__).parents[1] / "growbud.yaml").read_text()

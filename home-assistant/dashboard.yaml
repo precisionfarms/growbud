@@ -54,6 +54,17 @@ views:
             icon: mdi:waves-arrow-up
             tap_action:
               action: toggle
+      - type: conditional
+        conditions:
+          - condition: state
+            entity: binary_sensor.refill_hardware_configured
+            state: "on"
+        card:
+          type: entities
+          title: Reservoir refill
+          entities:
+            - sensor.refill_status
+            - sensor.refill_fault_reason
       - type: markdown
         content: "## Irrigation"
       - type: entities
@@ -172,6 +183,63 @@ views:
                 entity_id: button.calibrate_reservoir_empty
               confirmation:
                 text: Drain the reservoir to its empty operating water level. Stop irrigation and wait for settling before calibrating. Continue?
+      - type: conditional
+        conditions:
+          - condition: state
+            entity: binary_sensor.refill_hardware_configured
+            state: "on"
+        card:
+          type: vertical-stack
+          cards:
+            - type: entities
+              title: Reservoir refill
+              show_header_toggle: false
+              entities:
+                - switch.automatic_refill
+                - number.refill_start_volume
+                - number.refill_stop_volume
+                - number.maximum_refill_runtime
+                - sensor.refill_status
+                - sensor.refill_fault_reason
+            - type: entity
+              entity: switch.refill_pump
+              name: Refill Pump
+              tap_action:
+                action: none
+              hold_action:
+                action: none
+            - type: grid
+              columns: 2
+              square: false
+              cards:
+                - type: button
+                  entity: switch.refill_pump
+                  name: Start Refill
+                  tap_action:
+                    action: perform-action
+                    perform_action: switch.turn_on
+                    target:
+                      entity_id: switch.refill_pump
+                    confirmation:
+                      text: Start a guarded refill after a fresh reservoir measurement? Verify the supply, target, and overflow cutoff first.
+                - type: button
+                  entity: switch.refill_pump
+                  name: Stop Refill
+                  tap_action:
+                    action: perform-action
+                    perform_action: switch.turn_off
+                    target:
+                      entity_id: switch.refill_pump
+            - type: button
+              entity: button.reset_refill_fault
+              name: Reset Refill Fault
+              tap_action:
+                action: perform-action
+                perform_action: button.press
+                target:
+                  entity_id: button.reset_refill_fault
+                confirmation:
+                  text: Inspect both reservoirs, resolve the fault and unsafe inputs, and verify calibration and refill settings. Acknowledge the refill lockout? This leaves the pump off.
       - type: history-graph
         title: Chemistry history
         hours_to_show: 24

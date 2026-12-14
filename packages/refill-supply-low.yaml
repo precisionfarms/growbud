@@ -1,0 +1,31 @@
+# Normally-closed contact to GND; external 10k pull-up to 3.3V.
+# Opening the contact (or a broken wire) is unsafe. No internal pulls on 34/35.
+substitutions:
+  refill_supply_low_pin: GPIO35
+  refill_supply_low_inverted: "false"
+
+esphome:
+  on_boot:
+    - priority: 900
+      then:
+        - lambda: id(${id_prefix}_refill_supply_low_unsafe) = true;
+
+binary_sensor:
+  - platform: gpio
+    id: ${id_prefix}_refill_supply_low_input
+    internal: true
+    trigger_on_initial_state: true
+    pin:
+      number: ${refill_supply_low_pin}
+      inverted: ${refill_supply_low_inverted}
+      mode:
+        input: true
+        pullup: false
+        pulldown: false
+    filters:
+      # Unsafe edges are immediate; only the return to safe is debounced.
+      - delayed_off: 100ms
+    on_state:
+      - lambda: |-
+          id(${id_prefix}_refill_supply_low_unsafe) = x;
+          if (x) id(${id_prefix}_stop_refill).execute(8, false);

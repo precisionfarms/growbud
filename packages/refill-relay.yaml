@@ -1,0 +1,35 @@
+# Explicit opt-in: no physical refill GPIO exists unless this package is included.
+substitutions:
+  refill_relay_pin: GPIO25
+  refill_relay_inverted: "true"
+
+growbud:
+  refill_hardware_enabled: true
+  refill_relay_pin: ${refill_relay_pin}
+
+esphome:
+  on_boot:
+    - priority: 500
+      then:
+        - lambda: |-
+            id(${id_prefix}_refill_relay) = id(${id_prefix}_refill_hardware_relay);
+            id(${id_prefix}_refill_relay)->turn_off();
+
+switch:
+  - platform: gpio
+    id: ${id_prefix}_refill_hardware_relay
+    pin: ${refill_relay_pin}
+    inverted: ${refill_relay_inverted}
+    internal: true
+    restore_mode: ALWAYS_OFF
+    on_turn_on:
+      - lambda: |-
+          if (!id(growbud_controller).refill().active() || id(${id_prefix}_pump_switch).state) {
+            id(${id_prefix}_refill_hardware_relay).turn_off();
+            id(${id_prefix}_stop_refill).execute(9, false);
+            return;
+          }
+          id(${id_prefix}_refill_pump).publish_state(true);
+    on_turn_off:
+      - lambda: |-
+          id(${id_prefix}_refill_pump).publish_state(false);

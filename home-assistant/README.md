@@ -130,3 +130,34 @@ light-duration sensors, reservoir low/healthy status, irrigation scheduler
 health/enabled state, and calibration feedback. Once operational ranges are
 defined, gauge severity thresholds can be added without implying unsupported
 limits in this prototype.
+
+## Reservoir refill controls
+
+The Reservoir view contains Automatic Refill, actual Refill Pump state, Start
+Volume, Stop Volume, Maximum Refill Runtime, Status, Fault Reason, and Reset Refill
+Fault. Start Refill and fault acknowledgment use standard `perform-action`
+confirmation dialogs. Stop Refill calls `switch.turn_off` immediately without a
+confirmation, cancelling an active pump or pending fresh eligibility measurement.
+Turning Automatic Refill off stops only an automatic run; manual runs remain
+eligible under the same local safeguards.
+
+Refill controls and Overview refill status are wrapped in standard conditional
+cards requiring `binary_sensor.refill_hardware_configured` to be `on`. The base
+package exposes that entity as off when no relay is configured, so controllers
+without refill hardware do not show irrelevant unavailable controls.
+
+Default IDs are `switch.automatic_refill`, `switch.refill_pump`,
+`number.refill_start_volume`, `number.refill_stop_volume`,
+`number.maximum_refill_runtime`, `sensor.refill_status`,
+`sensor.refill_fault_reason`, `button.reset_refill_fault`, and
+`binary_sensor.refill_hardware_configured`. As with existing entities, adjust IDs
+for local registry renames, suffixes, or device naming settings. The internal
+`${id_prefix}_refill_hardware_relay` must never be exposed or added to the dashboard.
+
+Include `packages/refill-relay.yaml` and any physically wired safety packages in
+the controller package list; review [refill commissioning](../docs/reservoir-refill.md)
+before enabling Automatic Refill. Initial 20gal / 5gal start / 18gal stop / 300s
+runtime settings are illustrative. Inspect calibration and actual hardware before
+acknowledging the mandatory startup lockout. Acknowledgment leaves the relay off
+and does not start an acquisition or refill. The controller owns all safety logic;
+the dashboard is not required for runtime/overflow shutdown.

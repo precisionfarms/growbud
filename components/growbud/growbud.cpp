@@ -44,12 +44,35 @@ MeasurementStatus ChemistryState::ec_status() const {
   return status_(this->ec_valid_, this->ec_failed_);
 }
 
-bool ReservoirState::measurement_requested(ReservoirRequest request, bool pump_running, bool settling) {
+bool ReservoirState::measurement_requested(ReservoirRequest request, bool pump_running, bool settling, uint32_t operation) {
   if (request == ReservoirRequest::NONE || this->pending_request_ != ReservoirRequest::NONE ||
       pump_running || settling)
     return false;
   this->pending_request_ = request;
+  this->pending_operation_ = operation;
+  this->request_cancelled_ = false;
   return true;
+}
+
+bool ReservoirState::valid_distance(float distance_cm) {
+  return std::isfinite(distance_cm) && distance_cm >= RESERVOIR_MIN_DISTANCE_CM &&
+      distance_cm <= RESERVOIR_MAX_DISTANCE_CM;
+}
+
+bool ReservoirState::valid_calibration(float full_cm, float empty_cm) {
+  return valid_distance(full_cm) && valid_distance(empty_cm) && full_cm < empty_cm;
+}
+
+float ReservoirState::volume_from_distance(float distance_cm, float full_cm, float empty_cm, float capacity) {
+  // Share the exact same clamping and conversion as displayed reservoir values.
+  ReservoirState current;
+  if (!current.record_distance(distance_cm)) return NAN;
+  return current.volume_gallons(full_cm, empty_cm, capacity);
+}
+
+bool ReservoirState::acquisition_timed_out(uint32_t now, uint32_t timeout) const {
+  return this->pending_request_ != ReservoirRequest::NONE && !this->request_cancelled_ &&
+      static_cast<uint32_t>(now - this->request_started_ms_) >= timeout;
 }
 
 bool ReservoirState::complete_calibration(float distance_cm, float &full_cm, float &empty_cm,
@@ -58,7 +81,7 @@ bool ReservoirState::complete_calibration(float distance_cm, float &full_cm, flo
   if (request != ReservoirRequest::FULL && request != ReservoirRequest::EMPTY)
     return false;
   // Consume only this acquisition's raw result, never the historical median.
-  if (pump_running || settling)
+  if (pump_running || settling || this->request_cancelled_)
     distance_cm = NAN;
   if (!this->record_distance(distance_cm))
     return false;
@@ -76,8 +99,7 @@ bool ReservoirState::complete_calibration(float distance_cm, float &full_cm, flo
 
 bool ReservoirState::record_distance(float distance_cm) {
   this->pending_request_ = ReservoirRequest::NONE;
-  if (!std::isfinite(distance_cm) || distance_cm < RESERVOIR_MIN_DISTANCE_CM ||
-      distance_cm > RESERVOIR_MAX_DISTANCE_CM) {
+  if (!valid_distance(distance_cm)) {
     this->measurement_failed_ = true;
     return false;
   }
@@ -110,8 +132,7 @@ void ReservoirState::update_median_() {
 }
 
 bool ReservoirState::valid_calibration_(float full_distance_cm, float empty_distance_cm) {
-  return std::isfinite(full_distance_cm) && std::isfinite(empty_distance_cm) &&
-         full_distance_cm < empty_distance_cm;
+  return valid_calibration(full_distance_cm, empty_distance_cm);
 }
 
 MeasurementStatus ReservoirState::status(float full_distance_cm, float empty_distance_cm) const {
@@ -250,19 +271,19 @@ int GrowBudComponent::calendar_days_since(const ESPTime &today_value, const ESPT
   return static_cast<int>((today.timestamp - then.timestamp) / 86400);
 }
 
-IrrigationEvaluation IrrigationSchedule::evaluate(time_t now, int interval_minutes, bool pump_relay_on) {
+IrrigationEvaluation IrrigationSchedule::evaluate(time_t now, int interval_minutes, bool pump_relay_on, bool blocked) {
   const time_t interval_seconds = static_cast<time_t>(interval_minutes) * 60;
   const bool initialized = this->next_run_ == 0;
   if (initialized)
     this->next_run_ = now + interval_seconds;
-  const bool due = now >= this->next_run_ && !pump_relay_on;
+  const bool due = now >= this->next_run_ && !pump_relay_on && !blocked;
   if (due)
     this->next_run_ = now + interval_seconds;
   return {this->next_run_, due, initialized};
 }
 
-IrrigationEvaluation GrowBudComponent::evaluate_irrigation(time_t now, int interval_minutes, bool pump_relay_on) {
-  return this->irrigation_.evaluate(now, interval_minutes, pump_relay_on);
+IrrigationEvaluation GrowBudComponent::evaluate_irrigation(time_t now, int interval_minutes, bool pump_relay_on, bool blocked) {
+  return this->irrigation_.evaluate(now, interval_minutes, pump_relay_on, blocked);
 }
 
 const char *measurement_status_string(MeasurementStatus status) {

@@ -1,0 +1,5 @@
+packages:
+  device: !include growbud_test_device.yaml
+  refill: !include ../packages/refill-relay.yaml
+esphome:
+  name: growbud-refill-test

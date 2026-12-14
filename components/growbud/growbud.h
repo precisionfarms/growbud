@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <ctime>
+#include "refill_state.h"
 
 #include "esphome/core/component.h"
 #include "esphome/core/time.h"
@@ -77,7 +78,7 @@ class PumpState {
 
 class IrrigationSchedule {
  public:
-  IrrigationEvaluation evaluate(time_t now, int interval_minutes, bool pump_relay_on);
+  IrrigationEvaluation evaluate(time_t now, int interval_minutes, bool pump_relay_on, bool blocked = false);
   void reset() { this->next_run_ = 0; }
   time_t next_run() const { return this->next_run_; }
 
@@ -85,13 +86,25 @@ class IrrigationSchedule {
   time_t next_run_{0};
 };
 
-enum class ReservoirRequest : uint8_t { NONE, READ, FULL, EMPTY };
+enum class ReservoirRequest : uint8_t {
+  NONE = 0, READ = 1, FULL = 2, EMPTY = 3, STARTUP = 4, POST_IRRIGATION = 5,
+  MANUAL_REFILL = 6, REFILL_MONITOR = 7, POST_REFILL = 8
+};
 
 class ReservoirState {
  public:
   bool measurement_requested(ReservoirRequest request = ReservoirRequest::READ,
-                             bool pump_running = false, bool settling = false);
+                             bool pump_running = false, bool settling = false, uint32_t operation = 0);
   ReservoirRequest pending_request() const { return this->pending_request_; }
+  uint32_t pending_operation() const { return this->pending_operation_; }
+  bool request_cancelled() const { return this->request_cancelled_; }
+  void mark_measurement_failed() { this->measurement_failed_ = true; }
+  void cancel_request() { this->request_cancelled_ = true; }
+  bool acquisition_timed_out(uint32_t now, uint32_t timeout) const;
+  void acquisition_started(uint32_t now) { this->request_started_ms_ = now; }
+  static bool valid_distance(float distance_cm);
+  static bool valid_calibration(float full_cm, float empty_cm);
+  static float volume_from_distance(float distance_cm, float full_cm, float empty_cm, float capacity);
   bool complete_calibration(float distance_cm, float &full_cm, float &empty_cm,
                             bool pump_running = false, bool settling = false);
   bool record_distance(float distance_cm);
@@ -111,12 +124,15 @@ class ReservoirState {
   uint8_t next_sample_{0};
   ReservoirRequest pending_request_{ReservoirRequest::NONE};
   bool measurement_failed_{false};
+  bool request_cancelled_{false};
+  uint32_t pending_operation_{0}, request_started_ms_{0};
 };
 
 class GrowBudComponent : public Component {
  public:
   ChemistryState &chemistry() { return this->chemistry_; }
   PumpState &pump() { return this->pump_; }
+  RefillState &refill() { return this->refill_; }
   ReservoirState &reservoir() { return this->reservoir_; }
 
   static LightingSchedule calculate_lighting_schedule(const ESPTime &now, int start_hour, float duration_hours);
@@ -125,7 +141,7 @@ class GrowBudComponent : public Component {
   static GrowCycleDates calculate_grow_cycle(const ESPTime &start_date, int days_in_veg, int days_in_bloom);
   static int calendar_days_since(const ESPTime &today, const ESPTime &then);
 
-  IrrigationEvaluation evaluate_irrigation(time_t now, int interval_minutes, bool pump_relay_on);
+  IrrigationEvaluation evaluate_irrigation(time_t now, int interval_minutes, bool pump_relay_on, bool blocked = false);
   void reset_irrigation_schedule() { this->irrigation_.reset(); }
   time_t next_pump_run() const { return this->irrigation_.next_run(); }
 
@@ -134,6 +150,7 @@ class GrowBudComponent : public Component {
   PumpState pump_{};
   IrrigationSchedule irrigation_{};
   ReservoirState reservoir_{};
+  RefillState refill_{};
 };
 
 const char *measurement_status_string(MeasurementStatus status);

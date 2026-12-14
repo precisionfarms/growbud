@@ -1,0 +1,6 @@
+packages:
+  device: !include growbud_refill_test_device.yaml
+  high_water: !include ../packages/refill-high-water.yaml
+  supply_low: !include ../packages/refill-supply-low.yaml
+esphome:
+  name: growbud-refill-safety-test

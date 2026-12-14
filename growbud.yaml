@@ -5,6 +5,10 @@ substitutions:
   reservoir_echo_pin: GPIO33
   reservoir_settling_delay: 60s
   chemistry_read_timeout: 2s
+  refill_monitor_interval: 2s
+  reservoir_read_timeout: 1s
+  refill_no_flow_timeout: 30s
+  refill_minimum_gain_gallons: "0.25"
 
 web_server:
 
@@ -17,6 +21,10 @@ external_components:
 
 growbud:
   id: growbud_controller
+  refill_monitor_interval: ${refill_monitor_interval}
+  reservoir_read_timeout: ${reservoir_read_timeout}
+  refill_no_flow_timeout: ${refill_no_flow_timeout}
+  refill_minimum_gain: ${refill_minimum_gain_gallons}
 
 esphome:
   on_boot:
@@ -25,7 +33,16 @@ esphome:
         - lambda: |-
             id(last_stored_ph_sensor).publish_state(NAN);
         - script.execute: ${id_prefix}_publish_chemistry_status
-        - script.execute: ${id_prefix}_read_reservoir
+        - script.execute: ${id_prefix}_refill_boot
+        - script.execute:
+            id: ${id_prefix}_acquire_reservoir
+            operation: 4
+  on_shutdown:
+    then:
+      - script.execute:
+          id: ${id_prefix}_stop_refill
+          reason: 0
+          successful: false
 
 i2c:
   sda: GPIO18
@@ -55,6 +72,38 @@ uart:
   data_bits: 8
   baud_rate: 9600
 globals:
+  # A null pointer means no refill relay has been configured. Only the opt-in
+  # relay package binds it; no default GPIO is claimed or driven.
+  - id: ${id_prefix}_refill_relay
+    type: esphome::switch_::Switch *
+    initial_value: 'nullptr'
+    restore_value: false
+  - id: ${id_prefix}_refill_config
+    type: esphome::growbud::RefillConfig
+    restore_value: false
+  - id: ${id_prefix}_refill_safety
+    type: esphome::growbud::RefillSafety
+    restore_value: false
+  - id: ${id_prefix}_refill_fault_saved
+    type: uint8_t
+    restore_value: true
+    initial_value: '0'
+  - id: ${id_prefix}_refill_high_water_unsafe
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: ${id_prefix}_refill_supply_low_unsafe
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: ${id_prefix}_reservoir_settling
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: ${id_prefix}_refill_settling
+    type: bool
+    restore_value: false
+    initial_value: 'false'
   - id: ${id_prefix}_my_global_int
     type: int
     restore_value: no
@@ -139,6 +188,32 @@ switch:
     id: ${id_prefix}_light_switch
     name: Lights
 
+  - platform: template
+    name: "Automatic Refill"
+    id: ${id_prefix}_automatic_refill
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - script.execute: ${id_prefix}_publish_refill
+    on_turn_off:
+      - lambda: |-
+          if (id(growbud_controller).refill().active() && id(growbud_controller).refill().automatic())
+            id(${id_prefix}_stop_refill).execute(0, false);
+          else if (id(growbud_controller).reservoir().pending_request() == esphome::growbud::ReservoirRequest::POST_IRRIGATION)
+            id(growbud_controller).reservoir().cancel_request();
+      - script.execute: ${id_prefix}_publish_refill
+  - platform: template
+    name: "Refill Pump"
+    id: ${id_prefix}_refill_pump
+    restore_mode: DISABLED
+    turn_on_action:
+      - script.execute: ${id_prefix}_manual_refill
+    turn_off_action:
+      - script.execute:
+          id: ${id_prefix}_stop_refill
+          reason: 0
+          successful: false
+
 # Example configuration entry
 sensor:
   # HC-SR04 ECHO must be level-shifted to approximately 3.3 V before this pin.
@@ -157,15 +232,19 @@ sensor:
     on_value:
       then:
         - lambda: |-
+            using esphome::growbud::ReservoirRequest;
             auto &reservoir = id(growbud_controller).reservoir();
             const auto request = reservoir.pending_request();
-            using esphome::growbud::ReservoirRequest;
+            const auto operation = reservoir.pending_operation();
+            const bool cancelled = reservoir.request_cancelled();
+            if (request == ReservoirRequest::NONE) return;
+            id(${id_prefix}_refresh_refill_context).execute();
             if (request == ReservoirRequest::FULL || request == ReservoirRequest::EMPTY) {
               float full = id(reservoir_full_distance).state;
               float empty = id(reservoir_empty_distance).state;
               if (!reservoir.complete_calibration(x, full, empty,
-                    id(${id_prefix}_pump_switch).state,
-                    id(${id_prefix}_post_irrigation_measurements).is_running())) {
+                    id(${id_prefix}_pump_switch).state || id(growbud_controller).refill().busy(),
+                    id(${id_prefix}_reservoir_settling) || id(${id_prefix}_refill_settling))) {
                 ESP_LOGW("reservoir", "Calibration failed; previous calibration preserved.");
               } else {
                 auto call = request == ReservoirRequest::FULL
@@ -174,10 +253,28 @@ sensor:
                 call.set_value(request == ReservoirRequest::FULL ? full : empty);
                 call.perform();
               }
-            } else if (request == ReservoirRequest::READ && !reservoir.record_distance(x)) {
-              ESP_LOGW("reservoir", "Ignoring invalid reservoir distance.");
+            } else {
+              // Retain the physical acquisition slot until its callback, even
+              // after cancellation. Never attribute a late echo to a new request.
+              const bool valid = reservoir.record_distance(cancelled ? NAN : x);
+              if (cancelled) return;
+              const auto &config = id(${id_prefix}_refill_config);
+              const float volume = esphome::growbud::ReservoirState::volume_from_distance(
+                  x, config.full_cm, config.empty_cm, config.capacity);
+              const auto decision = id(growbud_controller).refill().measurement(
+                  request, operation, valid, volume, config, id(${id_prefix}_refill_safety),
+                  id(${id_prefix}_automatic_refill).state, millis());
+              if (decision.stop) {
+                id(${id_prefix}_stop_refill).execute(static_cast<int>(decision.fault), decision.success);
+              } else if (decision.start) {
+                // State eligibility was checked above; this is the only relay-on path.
+                id(${id_prefix}_refill_relay)->turn_on();
+                id(${id_prefix}_monitor_refill).execute();
+              }
+              if (!valid) ESP_LOGW("reservoir", "Ignoring invalid reservoir distance.");
             }
         - script.execute: ${id_prefix}_publish_reservoir
+        - script.execute: ${id_prefix}_publish_refill
   - platform: ezo
     id: ph_ezo
     address: 0x63
@@ -296,7 +393,20 @@ sensor:
     state_class: measurement
     update_interval: never
 
+binary_sensor:
+  - platform: template
+    name: "Refill Hardware Configured"
+    id: ${id_prefix}_refill_hardware_configured
+
 text_sensor:
+  - platform: template
+    name: "Refill Status"
+    id: ${id_prefix}_refill_status
+    update_interval: never
+  - platform: template
+    name: "Refill Fault Reason"
+    id: ${id_prefix}_refill_fault_reason
+    update_interval: never
   - platform: template
     name: "Reservoir Measurement Status"
     id: reservoir_measurement_status
@@ -345,6 +455,24 @@ time:
         then:
           - script.execute: ${id_prefix}_script
 interval:
+  - interval: 100ms
+    id: ${id_prefix}_refill_watchdog
+    then:
+      - lambda: |-
+          auto &refill = id(growbud_controller).refill();
+          auto &reservoir = id(growbud_controller).reservoir();
+          id(${id_prefix}_refresh_refill_context).execute();
+          const bool relay_on = id(${id_prefix}_refill_relay) != nullptr && id(${id_prefix}_refill_relay)->state;
+          auto fault = refill.watchdog(id(${id_prefix}_refill_config), id(${id_prefix}_refill_safety), relay_on, millis());
+          const bool timed_out = reservoir.acquisition_timed_out(millis(), id(${id_prefix}_refill_config).measurement_timeout_ms);
+          if (timed_out) {
+            reservoir.cancel_request();
+            reservoir.mark_measurement_failed();
+            if (refill.busy()) fault = esphome::growbud::RefillFault::MEASUREMENT;
+          }
+          if (fault != esphome::growbud::RefillFault::NONE)
+            id(${id_prefix}_stop_refill).execute(static_cast<int>(fault), false);
+          if (timed_out) id(${id_prefix}_publish_reservoir).execute();
   - interval: 1s
     id: ${id_prefix}_pump_watchdog
     then:
@@ -417,6 +545,9 @@ number:
     restore_value: true
     on_value:
       then:
+        - script.execute:
+            id: ${id_prefix}_refill_configuration_changed
+            calibration: true
         - script.execute: ${id_prefix}_publish_reservoir
   - platform: template
     id: reservoir_empty_distance
@@ -431,6 +562,9 @@ number:
     restore_value: true
     on_value:
       then:
+        - script.execute:
+            id: ${id_prefix}_refill_configuration_changed
+            calibration: true
         - script.execute: ${id_prefix}_publish_reservoir
   - platform: template
     id: reservoir_capacity
@@ -445,7 +579,55 @@ number:
     restore_value: true
     on_value:
       then:
+        - script.execute:
+            id: ${id_prefix}_refill_configuration_changed
+            calibration: true
         - script.execute: ${id_prefix}_publish_reservoir
+  - platform: template
+    name: "Refill Start Volume"
+    id: ${id_prefix}_refill_start_volume
+    unit_of_measurement: "gal"
+    min_value: 0
+    max_value: 500
+    step: 0.1
+    initial_value: 5
+    mode: box
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute:
+          id: ${id_prefix}_refill_configuration_changed
+          calibration: false
+  - platform: template
+    name: "Refill Stop Volume"
+    id: ${id_prefix}_refill_stop_volume
+    unit_of_measurement: "gal"
+    min_value: 0.1
+    max_value: 500
+    step: 0.1
+    initial_value: 18
+    mode: box
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute:
+          id: ${id_prefix}_refill_configuration_changed
+          calibration: false
+  - platform: template
+    name: "Maximum Refill Runtime"
+    id: ${id_prefix}_maximum_refill_runtime
+    unit_of_measurement: "s"
+    min_value: 1
+    max_value: 1800
+    step: 1
+    initial_value: 300
+    mode: box
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute:
+          id: ${id_prefix}_refill_configuration_changed
+          calibration: false
   - platform: template
     id: veg_transition
     min_value: 0
@@ -675,7 +857,21 @@ select:
             id(${id_prefix}_lights_script).execute();
  
             
-button:  
+button:
+  - platform: template
+    name: "Reset Refill Fault"
+    id: ${id_prefix}_reset_refill_fault
+    on_press:
+      - lambda: |-
+          // Acknowledgment can only turn hardware off, never on.
+          if (id(${id_prefix}_refill_relay) != nullptr) id(${id_prefix}_refill_relay)->turn_off();
+          if (id(growbud_controller).refill().busy()) id(${id_prefix}_stop_refill).execute(0, false);
+          id(${id_prefix}_refresh_refill_context).execute();
+          if (!id(growbud_controller).refill().reset_fault(
+                id(${id_prefix}_refill_config), id(${id_prefix}_refill_safety))) {
+            ESP_LOGW("refill", "Fault acknowledgment rejected: resolve configuration or unsafe conditions first.");
+          }
+      - script.execute: ${id_prefix}_publish_refill
   - platform: template
     name: "Read Chemistry"
     id: ${id_prefix}_read_chemistry_button
@@ -750,6 +946,130 @@ button:
 
 
 script:
+  - id: ${id_prefix}_refresh_refill_context
+    mode: restart
+    then:
+      - lambda: |-
+          using esphome::growbud::ReservoirRequest;
+          auto config = id(growbud_controller).refill().timing_config();
+          config.full_cm = id(reservoir_full_distance).state;
+          config.empty_cm = id(reservoir_empty_distance).state;
+          config.capacity = id(reservoir_capacity).state;
+          config.start_gallons = id(${id_prefix}_refill_start_volume).state;
+          config.stop_gallons = id(${id_prefix}_refill_stop_volume).state;
+          config.maximum_seconds = id(${id_prefix}_maximum_refill_runtime).state;
+          id(${id_prefix}_refill_config) = config;
+          const auto pending = id(growbud_controller).reservoir().pending_request();
+          auto &safety = id(${id_prefix}_refill_safety);
+          safety.hardware = id(growbud_controller).refill().hardware_enabled() && id(${id_prefix}_refill_relay) != nullptr;
+          safety.irrigation = id(${id_prefix}_pump_switch).state;
+          safety.settling = id(${id_prefix}_reservoir_settling) || id(${id_prefix}_refill_settling);
+          safety.calibration = pending == ReservoirRequest::FULL || pending == ReservoirRequest::EMPTY;
+          safety.high_water = id(${id_prefix}_refill_high_water_unsafe);
+          safety.supply_low = id(${id_prefix}_refill_supply_low_unsafe);
+  - id: ${id_prefix}_refill_boot
+    then:
+      - lambda: |-
+          if (id(${id_prefix}_refill_relay) != nullptr) id(${id_prefix}_refill_relay)->turn_off();
+          id(growbud_controller).refill().boot(
+              static_cast<esphome::growbud::RefillFault>(id(${id_prefix}_refill_fault_saved)));
+          id(${id_prefix}_refill_pump).publish_state(false);
+          id(${id_prefix}_refill_hardware_configured).publish_state(
+              id(growbud_controller).refill().hardware_enabled() && id(${id_prefix}_refill_relay) != nullptr);
+      - script.execute: ${id_prefix}_refresh_refill_context
+      - script.execute: ${id_prefix}_publish_refill
+  - id: ${id_prefix}_publish_refill
+    mode: restart
+    then:
+      - lambda: |-
+          auto &refill = id(growbud_controller).refill();
+          const std::string status = refill.status(id(${id_prefix}_automatic_refill).state);
+          const std::string reason = esphome::growbud::refill_fault_string(refill.fault());
+          if (!id(${id_prefix}_refill_status).has_state() || id(${id_prefix}_refill_status).state != status)
+            id(${id_prefix}_refill_status).publish_state(status);
+          if (!id(${id_prefix}_refill_fault_reason).has_state() || id(${id_prefix}_refill_fault_reason).state != reason)
+            id(${id_prefix}_refill_fault_reason).publish_state(reason);
+          // Only changes write the restored global. Every boot locks out even
+          // if sudden power loss prevented the previous flash write.
+          const auto saved = static_cast<uint8_t>(refill.fault());
+          if (id(${id_prefix}_refill_fault_saved) != saved) id(${id_prefix}_refill_fault_saved) = saved;
+  - id: ${id_prefix}_stop_refill
+    mode: restart
+    parameters:
+      reason: int
+      successful: bool
+    then:
+      - lambda: |-
+          // This must precede state publication, persistence, logging, or reads.
+          if (id(${id_prefix}_refill_relay) != nullptr) id(${id_prefix}_refill_relay)->turn_off();
+          auto &reservoir = id(growbud_controller).reservoir();
+          using esphome::growbud::ReservoirRequest;
+          const auto pending = reservoir.pending_request();
+          if (pending == ReservoirRequest::MANUAL_REFILL || pending == ReservoirRequest::REFILL_MONITOR)
+            reservoir.cancel_request();
+          id(growbud_controller).refill().finish(static_cast<esphome::growbud::RefillFault>(reason));
+          id(${id_prefix}_monitor_refill).stop();
+          id(${id_prefix}_refill_pump).publish_state(false);
+          if (reason != 0) ESP_LOGW("refill", "%s", esphome::growbud::refill_fault_string(
+              static_cast<esphome::growbud::RefillFault>(reason)));
+          if (successful) {
+            id(${id_prefix}_refill_settling) = true;
+            id(${id_prefix}_verify_refill).execute();
+          }
+      - script.execute: ${id_prefix}_publish_refill
+  - id: ${id_prefix}_refill_configuration_changed
+    mode: restart
+    parameters:
+      calibration: bool
+    then:
+      - lambda: |-
+          if (id(growbud_controller).refill().busy())
+            id(${id_prefix}_stop_refill).execute(calibration ? 6 : 5, false);
+      - script.execute: ${id_prefix}_refresh_refill_context
+      - script.execute: ${id_prefix}_publish_refill
+  - id: ${id_prefix}_manual_refill
+    mode: single
+    then:
+      - script.execute: ${id_prefix}_refresh_refill_context
+      - if:
+          condition:
+            lambda: |-
+              return id(growbud_controller).refill().request_manual(
+                  id(${id_prefix}_refill_config), id(${id_prefix}_refill_safety),
+                  id(growbud_controller).reservoir().pending_request() == esphome::growbud::ReservoirRequest::NONE);
+          then:
+            - script.execute:
+                id: ${id_prefix}_acquire_reservoir
+                operation: 6
+          else:
+            - logger.log:
+                tag: refill
+                level: WARN
+                format: "Manual refill rejected: inspect lockout, hardware, configuration, and acquisition state."
+      - script.execute: ${id_prefix}_publish_refill
+  - id: ${id_prefix}_monitor_refill
+    mode: single
+    then:
+      - while:
+          condition:
+            lambda: return id(growbud_controller).refill().active();
+          then:
+            - delay: ${refill_monitor_interval}
+            - if:
+                condition:
+                  lambda: return id(growbud_controller).refill().active();
+                then:
+                  - script.execute:
+                      id: ${id_prefix}_acquire_reservoir
+                      operation: 7
+  - id: ${id_prefix}_verify_refill
+    mode: restart
+    then:
+      - delay: ${reservoir_settling_delay}
+      - lambda: id(${id_prefix}_refill_settling) = false;
+      - script.execute:
+          id: ${id_prefix}_acquire_reservoir
+          operation: 8
   - id: ${id_prefix}_publish_chemistry_status
     mode: restart
     then:
@@ -802,11 +1122,19 @@ script:
       - if:
           condition:
             lambda: |-
-              const bool accepted = id(growbud_controller).reservoir().measurement_requested(
-                  static_cast<esphome::growbud::ReservoirRequest>(operation),
-                  id(${id_prefix}_pump_switch).state,
-                  operation != 1 && id(${id_prefix}_post_irrigation_measurements).is_running());
-              if (!accepted) ESP_LOGW("reservoir", "Reservoir request rejected: busy, irrigating, or settling.");
+              using esphome::growbud::ReservoirRequest;
+              const auto request = static_cast<ReservoirRequest>(operation);
+              auto &refill = id(growbud_controller).refill();
+              const bool essential = request == ReservoirRequest::REFILL_MONITOR || request == ReservoirRequest::MANUAL_REFILL;
+              const bool busy = (refill.busy() && !essential) ||
+                  (request == ReservoirRequest::REFILL_MONITOR && !refill.active()) ||
+                  (request == ReservoirRequest::MANUAL_REFILL && !refill.manual_pending());
+              const bool accepted = !busy && id(growbud_controller).reservoir().measurement_requested(
+                  request, id(${id_prefix}_pump_switch).state,
+                  id(${id_prefix}_reservoir_settling) || id(${id_prefix}_refill_settling),
+                  refill.operation());
+              if (accepted) id(growbud_controller).reservoir().acquisition_started(millis());
+              else ESP_LOGW("reservoir", "Reservoir request rejected: busy, irrigating, or settling.");
               return accepted;
           then:
             - component.update: reservoir_raw_distance
@@ -840,14 +1168,19 @@ script:
     mode: restart
     then:
       - delay: ${reservoir_settling_delay}
+      - lambda: id(${id_prefix}_reservoir_settling) = false;
       - script.execute: ${id_prefix}_read_chemistry
-      - script.execute: ${id_prefix}_read_reservoir
+      - script.execute:
+          id: ${id_prefix}_acquire_reservoir
+          operation: 5
   - id: ${id_prefix}_complete_pump_run
     mode: restart
     then:
       - switch.turn_off: ${id_prefix}_pump_switch
       - lambda: |-
           id(growbud_controller).pump().complete();
+          id(${id_prefix}_reservoir_settling) = true;
+          id(growbud_controller).reservoir().cancel_request();
           ESP_LOGI("pump", "Pump turned off after bounded run.");
       - script.execute: ${id_prefix}_post_irrigation_measurements
   - id: ${id_prefix}_run_pump
@@ -855,24 +1188,34 @@ script:
     parameters:
       run_duration_seconds: int
     then:
-      - lambda: |-
-          if (!id(growbud_controller).pump().begin(run_duration_seconds, millis())) return;
-          int bounded_duration_seconds =
-              esphome::growbud::PumpState::bounded_duration_seconds(run_duration_seconds);
-          id(${id_prefix}_pump_switch).turn_on();
-          ESP_LOGI("pump", "Pump running for %d seconds.", bounded_duration_seconds);
-      - delay: !lambda |-
-          return id(growbud_controller).pump().maximum_runtime_ms();
-      - script.execute: ${id_prefix}_complete_pump_run
+      - if:
+          condition:
+            lambda: |-
+              return !id(growbud_controller).refill().busy() && !id(${id_prefix}_refill_settling);
+          then:
+            - lambda: |-
+                if (!id(growbud_controller).pump().begin(run_duration_seconds, millis())) return;
+                int bounded_duration_seconds =
+                    esphome::growbud::PumpState::bounded_duration_seconds(run_duration_seconds);
+                id(${id_prefix}_pump_switch).turn_on();
+                ESP_LOGI("pump", "Pump running for %d seconds.", bounded_duration_seconds);
+            - delay: !lambda |-
+                return id(growbud_controller).pump().maximum_runtime_ms();
+            - script.execute: ${id_prefix}_complete_pump_run
   - id: ${id_prefix}_run_maintenance_pump
     mode: single
     then:
-      - lambda: |-
-          if (!id(growbud_controller).pump().begin_maintenance(millis())) return;
-          id(${id_prefix}_pump_switch).turn_on();
-          ESP_LOGI("pump", "Maintenance pump run started; local 15-minute safety limit active.");
-      - delay: 15min
-      - script.execute: ${id_prefix}_complete_pump_run
+      - if:
+          condition:
+            lambda: |-
+              return !id(growbud_controller).refill().busy() && !id(${id_prefix}_refill_settling);
+          then:
+            - lambda: |-
+                if (!id(growbud_controller).pump().begin_maintenance(millis())) return;
+                id(${id_prefix}_pump_switch).turn_on();
+                ESP_LOGI("pump", "Maintenance pump run started; local 15-minute safety limit active.");
+            - delay: 15min
+            - script.execute: ${id_prefix}_complete_pump_run
   - id: ${id_prefix}_resume_automation
     mode: restart
     then:
@@ -905,7 +1248,8 @@ script:
           ESP_LOGI("pump", "Light switch is OFF");
         }
         auto evaluation = id(growbud_controller).evaluate_irrigation(
-            now.timestamp, duration_minutes, id(${id_prefix}_pump_switch).state);
+            now.timestamp, duration_minutes, id(${id_prefix}_pump_switch).state,
+            id(growbud_controller).refill().busy() || id(${id_prefix}_refill_settling));
         esphome::ESPTime esptime_local = esphome::ESPTime::from_epoch_local(evaluation.next_run);
         char formatted_time[32];
         esptime_local.strftime(formatted_time, sizeof(formatted_time), "%Y-%m-%d %I:%M %p");

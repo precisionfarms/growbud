@@ -93,3 +93,24 @@ After installation, verify both water levels, no-echo failure behavior, Home
 Assistant updates, and calibration restoration after a reboot (allow ESPHome's
 preference write interval before removing power). Confirm the volume estimate
 against a known fill volume for the installed reservoir geometry.
+
+## Automatic reservoir refill
+
+Refill hardware and Automatic Refill are disabled by default. Enable the optional
+relay package only after reviewing [hardware wiring and GPIO reservations](docs/hardware.md)
+and [refill operation, configuration and commissioning](docs/reservoir-refill.md).
+The controller uses fresh post-irrigation measurements to start automatic refill,
+local raw-distance monitoring to stop at target, and latched local safety faults.
+Every refill-enabled boot requires fault acknowledgment before a new eligible
+operation. Manual refill also requires a fresh measurement.
+
+Example configurations for validation are `tests/growbud_refill_test_device.yaml`
+and `tests/growbud_refill_safety_test_device.yaml`. Both use local component sources;
+the full remote-package deployment example is in the refill guide.
+
+Run Python tests with `.venv/bin/python -m unittest discover -s tests`, host C++
+tests with `.venv/bin/python tests/run_cpp_tests.py`, and the unpublished git-package
+compatibility check with `.venv/bin/python tests/validate_remote_package.py`.
+The C++ runner uses macOS `clang++` and the pinned ESPHome headers. The remote check
+uses a temporary git snapshot and a subprocess-only URL rewrite; it neither
+publishes changes nor modifies git configuration.

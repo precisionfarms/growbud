@@ -81,7 +81,7 @@ class GrowBudEventReservoirTests(unittest.TestCase):
             self.assertIn("id: ${id_prefix}_acquire_reservoir", button)
             self.assertIn(f"operation: {code}", button)
             self.assertIn(f"button.calibrate_reservoir_{operation.lower()}", view)
-        self.assertEqual(view.count("confirmation:"), 2)
+        self.assertEqual(view.count("confirmation:"), 4)
         self.assertIn("full operating water level", view)
         self.assertIn("empty operating water level", view)
 
@@ -93,7 +93,8 @@ class GrowBudEventReservoirTests(unittest.TestCase):
 
     def test_startup_and_manual_button_use_common_read_request(self):
         startup = YAML.split("on_boot:", 1)[1].split("i2c:", 1)[0]
-        self.assertIn("script.execute: ${id_prefix}_read_reservoir", startup)
+        self.assertIn("id: ${id_prefix}_acquire_reservoir", startup)
+        self.assertIn("operation: 4", startup)
         button = YAML.split('name: "Read Reservoir"', 1)[1].split(
             "- platform: template", 1
         )[0]
@@ -113,7 +114,7 @@ class GrowBudEventReservoirTests(unittest.TestCase):
         )[0]
         self.assertLess(
             post.index("delay: ${reservoir_settling_delay}"),
-            post.index("script.execute: ${id_prefix}_read_reservoir"),
+            post.index("id: ${id_prefix}_acquire_reservoir"),
         )
         self.assertNotIn("pump_switch", post)
 
