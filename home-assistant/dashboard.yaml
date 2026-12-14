@@ -148,6 +148,30 @@ views:
             name: Read Reservoir
             tap_action:
               action: toggle
+      - type: grid
+        columns: 2
+        square: false
+        cards:
+          - type: button
+            entity: button.calibrate_reservoir_full
+            name: Calibrate Reservoir Full
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.calibrate_reservoir_full
+              confirmation:
+                text: Fill the reservoir to its full operating water level. Stop irrigation and wait for settling before calibrating. Continue?
+          - type: button
+            entity: button.calibrate_reservoir_empty
+            name: Calibrate Reservoir Empty
+            tap_action:
+              action: perform-action
+              perform_action: button.press
+              target:
+                entity_id: button.calibrate_reservoir_empty
+              confirmation:
+                text: Drain the reservoir to its empty operating water level. Stop irrigation and wait for settling before calibrating. Continue?
       - type: history-graph
         title: Chemistry history
         hours_to_show: 24

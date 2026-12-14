@@ -157,7 +157,24 @@ sensor:
     on_value:
       then:
         - lambda: |-
-            if (!id(growbud_controller).reservoir().record_distance(x)) {
+            auto &reservoir = id(growbud_controller).reservoir();
+            const auto request = reservoir.pending_request();
+            using esphome::growbud::ReservoirRequest;
+            if (request == ReservoirRequest::FULL || request == ReservoirRequest::EMPTY) {
+              float full = id(reservoir_full_distance).state;
+              float empty = id(reservoir_empty_distance).state;
+              if (!reservoir.complete_calibration(x, full, empty,
+                    id(${id_prefix}_pump_switch).state,
+                    id(${id_prefix}_post_irrigation_measurements).is_running())) {
+                ESP_LOGW("reservoir", "Calibration failed; previous calibration preserved.");
+              } else {
+                auto call = request == ReservoirRequest::FULL
+                    ? id(reservoir_full_distance).make_call()
+                    : id(reservoir_empty_distance).make_call();
+                call.set_value(request == ReservoirRequest::FULL ? full : empty);
+                call.perform();
+              }
+            } else if (request == ReservoirRequest::READ && !reservoir.record_distance(x)) {
               ESP_LOGW("reservoir", "Ignoring invalid reservoir distance.");
             }
         - script.execute: ${id_prefix}_publish_reservoir
@@ -392,7 +409,7 @@ number:
     name: "Reservoir Full Distance"
     unit_of_measurement: "cm"
     min_value: 2
-    max_value: 199
+    max_value: 200
     step: 0.1
     initial_value: 10
     mode: box
@@ -405,7 +422,7 @@ number:
     id: reservoir_empty_distance
     name: "Reservoir Empty Distance"
     unit_of_measurement: "cm"
-    min_value: 3
+    min_value: 2
     max_value: 200
     step: 0.1
     initial_value: 50
@@ -672,6 +689,20 @@ button:
       then:
         - script.execute: ${id_prefix}_read_reservoir
   - platform: template
+    name: "Calibrate Reservoir Full"
+    id: ${id_prefix}_calibrate_reservoir_full
+    on_press:
+      - script.execute:
+          id: ${id_prefix}_acquire_reservoir
+          operation: 2
+  - platform: template
+    name: "Calibrate Reservoir Empty"
+    id: ${id_prefix}_calibrate_reservoir_empty
+    on_press:
+      - script.execute:
+          id: ${id_prefix}_acquire_reservoir
+          operation: 3
+  - platform: template
     name: "Run Pump"
     id: ${id_prefix}_run_pump_button
     on_press:
@@ -758,11 +789,27 @@ script:
                   id(reservoir_full_distance).state,
                   id(reservoir_empty_distance).state)));
   - id: ${id_prefix}_read_reservoir
-    mode: restart
+    mode: single
     then:
-      - lambda: |-
-          id(growbud_controller).reservoir().measurement_requested();
-      - component.update: reservoir_raw_distance
+      - script.execute:
+          id: ${id_prefix}_acquire_reservoir
+          operation: 1
+  - id: ${id_prefix}_acquire_reservoir
+    mode: single
+    parameters:
+      operation: int
+    then:
+      - if:
+          condition:
+            lambda: |-
+              const bool accepted = id(growbud_controller).reservoir().measurement_requested(
+                  static_cast<esphome::growbud::ReservoirRequest>(operation),
+                  id(${id_prefix}_pump_switch).state,
+                  operation != 1 && id(${id_prefix}_post_irrigation_measurements).is_running());
+              if (!accepted) ESP_LOGW("reservoir", "Reservoir request rejected: busy, irrigating, or settling.");
+              return accepted;
+          then:
+            - component.update: reservoir_raw_distance
   - id: ${id_prefix}_chemistry_result_timeout
     mode: restart
     then:

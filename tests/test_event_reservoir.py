@@ -62,6 +62,29 @@ class GrowBudEventReservoirTests(unittest.TestCase):
                 block = block.split("id: veg_transition", 1)[0]
             self.assertIn("script.execute: ${id_prefix}_publish_reservoir", block)
 
+    def test_calibration_uses_fresh_result_and_restored_number_control(self):
+        result = YAML.split("- platform: ultrasonic", 1)[1].split("- platform: ezo", 1)[0]
+        self.assertIn("complete_calibration(x, full, empty", result)
+        self.assertIn(".make_call()", result)
+        self.assertIn("call.perform()", result)
+        self.assertNotIn(".distance_cm()", result)
+        for name in ("reservoir_full_distance", "reservoir_empty_distance", "reservoir_capacity"):
+            block = YAML.split(f"id: {name}\n", 1)[1].split("  - platform:", 1)[0]
+            self.assertIn("restore_value: true", block)
+            self.assertIn("optimistic: true", block)
+
+    def test_calibration_buttons_and_dashboard_confirmations(self):
+        dashboard = (ROOT / "home-assistant/dashboard.yaml").read_text()
+        view = dashboard.split("  - title: Reservoir", 1)[1].split("  - title: Irrigation", 1)[0]
+        for operation, code in (("Full", 2), ("Empty", 3)):
+            button = YAML.split(f'name: "Calibrate Reservoir {operation}"', 1)[1].split("  - platform:", 1)[0]
+            self.assertIn("id: ${id_prefix}_acquire_reservoir", button)
+            self.assertIn(f"operation: {code}", button)
+            self.assertIn(f"button.calibrate_reservoir_{operation.lower()}", view)
+        self.assertEqual(view.count("confirmation:"), 2)
+        self.assertIn("full operating water level", view)
+        self.assertIn("empty operating water level", view)
+
     def test_no_idle_reservoir_refresh_loop_remains(self):
         derived = YAML.split('name: "Reservoir Distance"', 1)[1].split(
             'name: "pH Measurement Status"', 1
@@ -80,7 +103,7 @@ class GrowBudEventReservoirTests(unittest.TestCase):
         read = YAML.split("  - id: ${id_prefix}_read_reservoir\n", 1)[1].split(
             "  - id: ${id_prefix}_chemistry_result_timeout\n", 1
         )[0]
-        self.assertIn("measurement_requested()", read)
+        self.assertIn("measurement_requested(", read)
         self.assertIn("component.update: reservoir_raw_distance", read)
 
     def test_post_pump_read_waits_for_named_settling_delay(self):

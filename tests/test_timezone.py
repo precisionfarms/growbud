@@ -91,14 +91,15 @@ class GrowBudTimezoneTests(unittest.TestCase):
     def test_esphome_local_conversion_uses_parsed_timezone(self):
         esphome_package = Path(esphome.__file__).parent
         time_cpp = (esphome_package / "core/time.cpp").read_text()
-        rtc_cpp = (esphome_package / "components/time/real_time_clock.cpp").read_text()
+        time_codegen = (esphome_package / "components/time/__init__.py").read_text()
 
         local_conversion = time_cpp.split("void ESPTime::recalc_timestamp_local()", 1)[1]
         local_conversion = local_conversion.split("int32_t ESPTime::timezone_offset()", 1)[0]
         self.assertIn("time::get_global_tz()", local_conversion)
         self.assertIn("time::is_in_dst", local_conversion)
         self.assertNotIn("::mktime(", local_conversion)
-        self.assertIn("set_global_tz(parsed)", rtc_cpp)
+        self.assertIn("_emit_parsed_timezone_fields(parsed)", time_codegen)
+        self.assertIn("time_ns.set_global_tz", time_codegen)
 
 
 if __name__ == "__main__":

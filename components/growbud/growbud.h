@@ -85,9 +85,15 @@ class IrrigationSchedule {
   time_t next_run_{0};
 };
 
+enum class ReservoirRequest : uint8_t { NONE, READ, FULL, EMPTY };
+
 class ReservoirState {
  public:
-  void measurement_requested() { this->measurement_pending_ = true; }
+  bool measurement_requested(ReservoirRequest request = ReservoirRequest::READ,
+                             bool pump_running = false, bool settling = false);
+  ReservoirRequest pending_request() const { return this->pending_request_; }
+  bool complete_calibration(float distance_cm, float &full_cm, float &empty_cm,
+                            bool pump_running = false, bool settling = false);
   bool record_distance(float distance_cm);
   MeasurementStatus status(float full_distance_cm, float empty_distance_cm) const;
   float distance_cm() const { return this->filtered_distance_cm_; }
@@ -103,7 +109,7 @@ class ReservoirState {
   float filtered_distance_cm_{0.0f};
   uint8_t sample_count_{0};
   uint8_t next_sample_{0};
-  bool measurement_pending_{false};
+  ReservoirRequest pending_request_{ReservoirRequest::NONE};
   bool measurement_failed_{false};
 };
 

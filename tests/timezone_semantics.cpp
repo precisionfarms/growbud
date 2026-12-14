@@ -4,6 +4,7 @@
 #include <string>
 
 #include "esphome/core/time.h"
+#include "esphome/components/time/posix_tz.h"
 
 namespace {
 
@@ -27,6 +28,11 @@ std::string local_string(time_t epoch) {
 }  // namespace
 
 int main() {
+  const esphome::time::ParsedTimezone timezone{
+      7 * 3600, 6 * 3600,
+      {7200, 0, esphome::time::DSTRuleType::MONTH_WEEK_DAY, 3, 2, 0},
+      {7200, 0, esphome::time::DSTRuleType::MONTH_WEEK_DAY, 11, 1, 0}};
+  esphome::time::set_global_tz(timezone);
   setenv("TZ", DENVER_TZ, 1);
   tzset();
 

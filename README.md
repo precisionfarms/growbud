@@ -64,7 +64,7 @@ Compile the representative firmware:
 .venv/bin/esphome compile tests/growbud_test_device.yaml
 ```
 
-GrowBud configuration validation is tested with ESPHome 2026.8.2, the version pinned in `requirements-dev.txt`. Production device configurations should pin a released GrowBud tag rather than following `main`.
+GrowBud configuration validation is tested with ESPHome 2026.11.2, the version pinned in `requirements-dev.txt`. Production device configurations should pin a released GrowBud tag rather than following `main`.
 
 ## Reservoir sensor
 
@@ -79,3 +79,17 @@ Set `Reservoir Full Distance`, `Reservoir Empty Distance`, and `Reservoir
 Capacity` for the installed reservoir. Full distance must be less than empty
 distance. Volume is a linear estimate intended for reservoirs with approximately
 constant horizontal cross-section.
+
+Use **Calibrate Reservoir Full** with water at the full operating level and
+**Calibrate Reservoir Empty** at the empty operating level. Stop irrigation and
+wait for the settling delay first. Each button requests a fresh 2–200 cm raw
+measurement and saves the corresponding restored number; failed or busy requests
+preserve the calibration. Either order is supported. An invalid pair reports
+unavailable level and volume until full distance is less than empty distance.
+Manual distance and capacity editing remains available. Calibration clears old
+median samples so the published level reflects the newly measured surface.
+
+After installation, verify both water levels, no-echo failure behavior, Home
+Assistant updates, and calibration restoration after a reboot (allow ESPHome's
+preference write interval before removing power). Confirm the volume estimate
+against a known fill volume for the installed reservoir geometry.

@@ -44,8 +44,38 @@ MeasurementStatus ChemistryState::ec_status() const {
   return status_(this->ec_valid_, this->ec_failed_);
 }
 
+bool ReservoirState::measurement_requested(ReservoirRequest request, bool pump_running, bool settling) {
+  if (request == ReservoirRequest::NONE || this->pending_request_ != ReservoirRequest::NONE ||
+      pump_running || settling)
+    return false;
+  this->pending_request_ = request;
+  return true;
+}
+
+bool ReservoirState::complete_calibration(float distance_cm, float &full_cm, float &empty_cm,
+                                           bool pump_running, bool settling) {
+  const auto request = this->pending_request_;
+  if (request != ReservoirRequest::FULL && request != ReservoirRequest::EMPTY)
+    return false;
+  // Consume only this acquisition's raw result, never the historical median.
+  if (pump_running || settling)
+    distance_cm = NAN;
+  if (!this->record_distance(distance_cm))
+    return false;
+  if (request == ReservoirRequest::FULL)
+    full_cm = distance_cm;
+  else
+    empty_cm = distance_cm;
+  // A moved water surface makes the previous median history inappropriate.
+  this->sample_count_ = 1;
+  this->next_sample_ = 1;
+  this->samples_[0] = distance_cm;
+  this->filtered_distance_cm_ = distance_cm;
+  return true;
+}
+
 bool ReservoirState::record_distance(float distance_cm) {
-  this->measurement_pending_ = false;
+  this->pending_request_ = ReservoirRequest::NONE;
   if (!std::isfinite(distance_cm) || distance_cm < RESERVOIR_MIN_DISTANCE_CM ||
       distance_cm > RESERVOIR_MAX_DISTANCE_CM) {
     this->measurement_failed_ = true;

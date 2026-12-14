@@ -9,7 +9,7 @@ packages:
 esphome:
   name: growbud-test
   friendly_name: GrowBud Test
-  min_version: 2026.8.2
+  min_version: 2026.11.2
 
 esp32:
   board: esp32dev

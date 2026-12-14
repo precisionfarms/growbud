@@ -190,15 +190,73 @@ void test_reservoir() {
   assert(failed_startup.status(10.0f, 50.0f) == MeasurementStatus::UNAVAILABLE);
 }
 
+void test_reservoir_calibration() {
+  ReservoirState reservoir;
+  float full = 10, empty = 50;
+  reservoir.record_distance(30);
+  reservoir.record_distance(31);
+  reservoir.record_distance(32);
+  assert(reservoir.measurement_requested(ReservoirRequest::FULL));
+  assert(!reservoir.measurement_requested());
+  assert(!reservoir.measurement_requested(ReservoirRequest::EMPTY));
+  assert(reservoir.complete_calibration(12, full, empty));
+  assert(full == 12 && empty == 50);
+  assert(reservoir.distance_cm() == 12); // raw, not historical median
+  assert(reservoir.level_fraction(full, empty) == 1);
+  assert(reservoir.volume_gallons(full, empty, 20) == 20);
+  assert(reservoir.pending_request() == ReservoirRequest::NONE);
+  assert(reservoir.measurement_requested(ReservoirRequest::EMPTY));
+  assert(reservoir.complete_calibration(60, full, empty));
+  assert(full == 12 && empty == 60);
+  assert(reservoir.level_fraction(full, empty) == 0);
+  assert(reservoir.volume_gallons(full, empty, 20) == 0);
+  for (float invalid : {NAN, INFINITY, -INFINITY, 1.9f, 200.1f}) {
+    for (auto request : {ReservoirRequest::FULL, ReservoirRequest::EMPTY}) {
+      assert(reservoir.measurement_requested(request));
+      assert(!reservoir.complete_calibration(invalid, full, empty));
+      assert(full == 12 && empty == 60);
+      assert(reservoir.pending_request() == ReservoirRequest::NONE);
+    }
+  }
+  assert(!reservoir.measurement_requested(ReservoirRequest::FULL, true));
+  assert(!reservoir.measurement_requested(ReservoirRequest::EMPTY, false, true));
+  assert(reservoir.measurement_requested());
+  assert(!reservoir.measurement_requested(ReservoirRequest::FULL));
+  reservoir.record_distance(30);
+  assert(reservoir.measurement_requested(ReservoirRequest::FULL));
+  assert(!reservoir.complete_calibration(15, full, empty, true));
+  assert(full == 12 && empty == 60);
+  assert(reservoir.measurement_requested(ReservoirRequest::EMPTY));
+  assert(!reservoir.complete_calibration(55, full, empty, false, true));
+  assert(empty == 60);
+  // Either order is allowed even when the intermediate pair is invalid.
+  assert(reservoir.measurement_requested(ReservoirRequest::EMPTY));
+  assert(reservoir.complete_calibration(5, full, empty));
+  assert(std::isnan(reservoir.level_fraction(full, empty)));
+  assert(std::isnan(reservoir.volume_gallons(full, empty, 20)));
+  assert(reservoir.measurement_requested(ReservoirRequest::FULL));
+  assert(reservoir.complete_calibration(2, full, empty));
+  assert(reservoir.level_fraction(full, empty) == 1);
+  assert(reservoir.measurement_requested(ReservoirRequest::FULL));
+  assert(reservoir.complete_calibration(100, full, empty));
+  assert(std::isnan(reservoir.level_fraction(full, empty)));
+  assert(reservoir.measurement_requested(ReservoirRequest::EMPTY));
+  assert(reservoir.complete_calibration(200, full, empty));
+  assert(reservoir.level_fraction(full, empty) == 0);
+}
+
 }  // namespace
 
 int main() {
-  esphome::time::ParsedTimezone timezone{};
-  assert(esphome::time::parse_posix_tz("MST7MDT,M3.2.0,M11.1.0", timezone));
+  const esphome::time::ParsedTimezone timezone{
+      7 * 3600, 6 * 3600,
+      {7200, 0, esphome::time::DSTRuleType::MONTH_WEEK_DAY, 3, 2, 0},
+      {7200, 0, esphome::time::DSTRuleType::MONTH_WEEK_DAY, 11, 1, 0}};
   esphome::time::set_global_tz(timezone);
   test_lighting();
   test_grow_cycle();
   test_chemistry();
   test_irrigation_and_pump();
   test_reservoir();
+  test_reservoir_calibration();
 }
